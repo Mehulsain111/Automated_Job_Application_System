@@ -1,0 +1,27 @@
+node_modules/
+.next/
+out/
+dist/
+build/
+
+# Environment
+.env
+.env.local
+.env.*.local
+
+# Runtime data
+backend/data/
+backend/debug/
+
+# Resume (keep local only)
+backend/assets/resume.pdf
+
+# Logs
+*.log
+work/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
