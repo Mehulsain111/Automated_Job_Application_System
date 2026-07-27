@@ -15,6 +15,7 @@ backend/debug/
 
 # Resume (keep local only)
 backend/assets/resume.pdf
+backend/uploads/
 
 # Logs
 *.log

@@ -20,12 +20,36 @@ const initialForm = {
   gmailAppPassword: "",
 };
 
+const ACCEPTED_RESUME_EXTENSIONS = [".pdf", ".doc", ".docx"];
+const MAX_RESUME_SIZE_BYTES = 5 * 1024 * 1024;
+
 function safeParseJson(value) {
   try {
     return JSON.parse(value);
   } catch {
     return null;
   }
+}
+
+function formatFileSize(bytes) {
+  if (!Number.isFinite(bytes)) {
+    return "";
+  }
+
+  if (bytes < 1024) {
+    return `${bytes} B`;
+  }
+
+  if (bytes < 1024 * 1024) {
+    return `${(bytes / 1024).toFixed(1)} KB`;
+  }
+
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function getFileExtension(fileName) {
+  const dotIndex = fileName.lastIndexOf(".");
+  return dotIndex === -1 ? "" : fileName.slice(dotIndex).toLowerCase();
 }
 
 function formatClock(timestamp) {
@@ -63,6 +87,13 @@ export default function JobAutomationDashboard() {
   const [isPending, startTransition] = useTransition();
   const eventSourceRef = useRef(null);
   const deferredStatusLines = useDeferredValue(statusLines);
+
+  const [resumeFile, setResumeFile] = useState(null); // { name, sizeBytes }
+  const [resumeId, setResumeId] = useState("");
+  const [resumeStatus, setResumeStatus] = useState("idle"); // idle | uploading | uploaded | error
+  const [resumeError, setResumeError] = useState("");
+  const [isDraggingResume, setIsDraggingResume] = useState(false);
+  const resumeInputRef = useRef(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -220,6 +251,86 @@ export default function JobAutomationDashboard() {
     setForm((current) => ({ ...current, [field]: value }));
   };
 
+  const uploadResume = async (file) => {
+    setResumeError("");
+
+    if (!file) {
+      return;
+    }
+
+    const extension = getFileExtension(file.name);
+    if (!ACCEPTED_RESUME_EXTENSIONS.includes(extension)) {
+      setResumeStatus("error");
+      setResumeError("Please upload a PDF, DOC, or DOCX file.");
+      return;
+    }
+
+    if (file.size > MAX_RESUME_SIZE_BYTES) {
+      setResumeStatus("error");
+      setResumeError(
+        `That file is too large. Max size is ${formatFileSize(MAX_RESUME_SIZE_BYTES)}.`,
+      );
+      return;
+    }
+
+    setResumeFile({ name: file.name, sizeBytes: file.size });
+    setResumeStatus("uploading");
+
+    try {
+      const body = new FormData();
+      body.append("resume", file);
+
+      const response = await fetch(`${API_BASE_URL}/api/upload-resume`, {
+        method: "POST",
+        body,
+      });
+
+      const payload = await response.json().catch(() => null);
+
+      if (!response.ok) {
+        throw new Error(payload?.error || "Unable to upload resume.");
+      }
+
+      setResumeId(payload.resumeId);
+      setResumeStatus("uploaded");
+    } catch (uploadError) {
+      setResumeStatus("error");
+      setResumeError(uploadError.message || "Unable to upload resume.");
+    }
+  };
+
+  const handleResumeInputChange = (event) => {
+    const file = event.target.files?.[0];
+    uploadResume(file);
+  };
+
+  const handleResumeDrop = (event) => {
+    event.preventDefault();
+    setIsDraggingResume(false);
+    const file = event.dataTransfer.files?.[0];
+    uploadResume(file);
+  };
+
+  const handleResumeDragOver = (event) => {
+    event.preventDefault();
+    setIsDraggingResume(true);
+  };
+
+  const handleResumeDragLeave = (event) => {
+    event.preventDefault();
+    setIsDraggingResume(false);
+  };
+
+  const clearResume = () => {
+    setResumeFile(null);
+    setResumeId("");
+    setResumeStatus("idle");
+    setResumeError("");
+    if (resumeInputRef.current) {
+      resumeInputRef.current.value = "";
+    }
+  };
+
   const handleSubmit = async (event) => {
     event.preventDefault();
     setError("");
@@ -228,6 +339,11 @@ export default function JobAutomationDashboard() {
       setError(
         `Backend API is unreachable at ${API_BASE_URL}. Start the backend server and try again.`,
       );
+      return;
+    }
+
+    if (!resumeId) {
+      setError("Please upload your resume before starting the bot.");
       return;
     }
 
@@ -246,7 +362,7 @@ export default function JobAutomationDashboard() {
         headers: {
           "Content-Type": "application/json",
         },
-        body: JSON.stringify(form),
+        body: JSON.stringify({ ...form, resumeId }),
       });
 
       const payload = await response.json().catch(() => null);
@@ -269,7 +385,7 @@ export default function JobAutomationDashboard() {
     }
   };
 
-  const busy = isSubmitting || isPending;
+  const busy = isSubmitting || isPending || resumeStatus === "uploading";
 
   return (
     <main className="relative min-h-screen overflow-hidden bg-[#020617] text-slate-100">
@@ -350,6 +466,121 @@ export default function JobAutomationDashboard() {
               </label>
 
               <div className="md:col-span-2">
+                <span className="mb-2 block text-sm font-medium text-slate-200">
+                  Resume
+                </span>
+
+                <input
+                  ref={resumeInputRef}
+                  type="file"
+                  accept=".pdf,.doc,.docx"
+                  onChange={handleResumeInputChange}
+                  className="hidden"
+                  id="resume-upload-input"
+                />
+
+                {resumeFile ? (
+                  <div className="flex items-center justify-between gap-3 rounded-2xl border border-white/10 bg-slate-950/60 px-4 py-3">
+                    <div className="flex min-w-0 items-center gap-3">
+                      <div className="flex h-10 w-10 flex-none items-center justify-center rounded-xl bg-cyan-400/10 text-cyan-200">
+                        <svg
+                          xmlns="http://www.w3.org/2000/svg"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.6"
+                          className="h-5 w-5"
+                        >
+                          <path
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            d="M9 12h6m-6 4h6M9 8h1M6 3.75h8.379a1.5 1.5 0 0 1 1.06.44l2.371 2.37a1.5 1.5 0 0 1 .44 1.061V18.5A1.75 1.75 0 0 1 16.5 20.25h-10.5A1.75 1.75 0 0 1 4.25 18.5V5.5A1.75 1.75 0 0 1 6 3.75Z"
+                          />
+                        </svg>
+                      </div>
+                      <div className="min-w-0">
+                        <div className="truncate text-sm font-medium text-slate-100">
+                          {resumeFile.name}
+                        </div>
+                        <div className="mt-0.5 text-xs text-slate-400">
+                          {formatFileSize(resumeFile.sizeBytes)}
+                          {resumeStatus === "uploading" && " · Uploading..."}
+                          {resumeStatus === "uploaded" && " · Uploaded"}
+                          {resumeStatus === "error" && " · Upload failed"}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-none items-center gap-2">
+                      {resumeStatus === "uploaded" ? (
+                        <span className="rounded-full border border-emerald-400/20 bg-emerald-400/10 px-3 py-1 text-xs font-medium text-emerald-200">
+                          Ready
+                        </span>
+                      ) : null}
+                      {resumeStatus === "uploading" ? (
+                        <span className="rounded-full border border-white/10 bg-white/5 px-3 py-1 text-xs font-medium text-slate-300">
+                          Uploading
+                        </span>
+                      ) : null}
+                      <button
+                        type="button"
+                        onClick={clearResume}
+                        className="rounded-full border border-white/10 bg-white/5 px-3 py-1 text-xs font-medium text-slate-300 transition hover:border-rose-400/40 hover:text-rose-200"
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <label
+                    htmlFor="resume-upload-input"
+                    onDrop={handleResumeDrop}
+                    onDragOver={handleResumeDragOver}
+                    onDragLeave={handleResumeDragLeave}
+                    className={`flex cursor-pointer flex-col items-center justify-center gap-2 rounded-2xl border border-dashed px-4 py-8 text-center transition ${
+                      isDraggingResume
+                        ? "border-cyan-400/60 bg-cyan-400/5"
+                        : "border-white/15 bg-slate-950/40 hover:border-white/25"
+                    }`}
+                  >
+                    <svg
+                      xmlns="http://www.w3.org/2000/svg"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.6"
+                      className="h-7 w-7 text-slate-400"
+                    >
+                      <path
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        d="M12 16V4m0 0 4 4m-4-4L8 8m-4 8v3.5A1.5 1.5 0 0 0 5.5 21h13a1.5 1.5 0 0 0 1.5-1.5V16"
+                      />
+                    </svg>
+                    <div className="text-sm font-medium text-slate-200">
+                      Drop your resume here, or{" "}
+                      <span className="text-cyan-300">browse</span>
+                    </div>
+                    <div className="text-xs text-slate-500">
+                      PDF, DOC, or DOCX · up to{" "}
+                      {formatFileSize(MAX_RESUME_SIZE_BYTES)}
+                    </div>
+                  </label>
+                )}
+
+                {resumeError ? (
+                  <div className="mt-2 text-xs text-rose-300">
+                    {resumeError}
+                  </div>
+                ) : (
+                  <div className="mt-2 text-xs text-slate-500">
+                    Required. Attached to every application email the bot
+                    sends — upload it before starting the bot.
+                  </div>
+                )}
+              </div>
+
+              <div className="md:col-span-2">
                 <div className="mb-2 text-sm font-medium text-slate-200">
                   Credentials
                 </div>
@@ -420,7 +651,10 @@ export default function JobAutomationDashboard() {
 
               <button
                 type="submit"
-                disabled={busy || apiStatus === "offline"}
+                disabled={busy || apiStatus === "offline" || !resumeId}
+                title={
+                  !resumeId ? "Upload a resume to enable this" : undefined
+                }
                 className="inline-flex items-center justify-center rounded-2xl bg-gradient-to-r from-cyan-400 via-sky-500 to-indigo-500 px-6 py-3 text-sm font-semibold text-slate-950 shadow-[0_18px_60px_-25px_rgba(34,211,238,0.85)] transition hover:scale-[1.01] disabled:cursor-not-allowed disabled:opacity-60"
               >
                 {busy ? "Starting bot..." : "Start Automation Bot"}
@@ -428,7 +662,7 @@ export default function JobAutomationDashboard() {
             </div>
 
             {error ? (
-              <div className="mt-5 rounded-2xl border border-rose-400/20 bg-rose-500/10 px-4 py-3 text-sm text-rose-200">
+              <div className="mt-5 whitespace-pre-wrap break-words rounded-2xl border border-rose-400/20 bg-rose-500/10 px-4 py-3 text-sm text-rose-200">
                 {error}
               </div>
             ) : null}
@@ -501,7 +735,7 @@ export default function JobAutomationDashboard() {
                             {formatClock(entry.timestamp)}
                           </span>
                         </div>
-                        <div className="mt-2 text-sm leading-6 text-slate-200">
+                        <div className="mt-2 whitespace-pre-wrap break-words text-sm leading-6 text-slate-200">
                           {entry.message}
                         </div>
                       </div>

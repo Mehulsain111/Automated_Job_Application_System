@@ -68,6 +68,30 @@ const LOGIN_SUBMIT_SELECTORS = [
   'button[aria-label*="Login"]',
 ];
 
+const RESUME_MIME_TYPES = {
+  ".pdf": "application/pdf",
+  ".doc": "application/msword",
+  ".docx":
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+};
+
+function sanitizeForFileName(value) {
+  return String(value || "")
+    .trim()
+    .replace(/[^\p{L}\p{N}]+/gu, "_")
+    .replace(/^_+|_+$/g, "");
+}
+
+function buildResumeAttachment(resumeFilePath, applicantName) {
+  const extension = path.extname(resumeFilePath).toLowerCase() || ".pdf";
+  const safeName = sanitizeForFileName(applicantName) || "Applicant";
+
+  return {
+    filename: `${safeName}_Resume${extension}`,
+    contentType: RESUME_MIME_TYPES[extension] || "application/octet-stream",
+  };
+}
+
 async function ensureParentDir(filePath) {
   await fsPromises.mkdir(path.dirname(filePath), { recursive: true });
 }
@@ -487,6 +511,8 @@ async function sendJobApplications({
     failedCount: 0,
   };
 
+  const resumeAttachment = buildResumeAttachment(resumeFilePath, applicantName);
+
   for (const [index, recipient] of pendingRecipients.entries()) {
     stats.processedCount += 1;
 
@@ -525,9 +551,8 @@ async function sendJobApplications({
         text: draft.body,
         attachments: [
           {
-            filename: path.basename(resumeFilePath),
+            ...resumeAttachment,
             path: resumeFilePath,
-            contentType: "application/pdf",
           },
         ],
       });

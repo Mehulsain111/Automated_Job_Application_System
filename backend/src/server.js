@@ -2,6 +2,7 @@ require("dotenv").config({ quiet: true });
 
 const express = require("express");
 const cors = require("cors");
+const multer = require("multer");
 const { randomUUID } = require("node:crypto");
 
 const { runAutomationBot } = require("./services/botRunner");
@@ -12,11 +13,23 @@ const {
   subscribeJob,
   startJobCleanup,
 } = require("./services/jobHub");
+const {
+  MAX_RESUME_BYTES,
+  isAllowedResume,
+  saveResume,
+  resolveResumePath,
+  startResumeCleanup,
+} = require("./services/resumeStore");
 
 const PORT = Number(process.env.PORT || 4000);
 const app = express();
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+const resumeUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_RESUME_BYTES },
+});
 
 const allowedOrigins = new Set(
   [
@@ -91,6 +104,37 @@ app.get("/health", (_request, response) => {
   });
 });
 
+app.post(
+  "/api/upload-resume",
+  resumeUpload.single("resume"),
+  async (request, response) => {
+    if (!request.file) {
+      response.status(400).json({ error: "No resume file was uploaded." });
+      return;
+    }
+
+    if (!isAllowedResume(request.file)) {
+      response.status(400).json({
+        error: "Resume must be a PDF, DOC, or DOCX file.",
+      });
+      return;
+    }
+
+    try {
+      const saved = await saveResume(request.file);
+
+      response.status(201).json({
+        resumeId: saved.resumeId,
+        fileName: saved.fileName,
+        sizeBytes: saved.sizeBytes,
+      });
+    } catch (error) {
+      console.error("[API error] resume upload failed:", error.message);
+      response.status(500).json({ error: "Unable to store the resume file." });
+    }
+  },
+);
+
 app.post("/api/start-bot", (request, response) => {
   let payload;
 
@@ -99,6 +143,20 @@ app.post("/api/start-bot", (request, response) => {
   } catch (error) {
     response.status(400).json({ error: error.message });
     return;
+  }
+
+  let resumeFilePath;
+  const resumeId = readOptionalString(request.body, "resumeId", "");
+
+  if (resumeId) {
+    resumeFilePath = resolveResumePath(resumeId);
+
+    if (!resumeFilePath) {
+      response.status(400).json({
+        error: "Uploaded resume was not found. Please upload your resume again.",
+      });
+      return;
+    }
   }
 
   const jobId = randomUUID();
@@ -117,6 +175,7 @@ app.post("/api/start-bot", (request, response) => {
 
   void runAutomationBot({
     ...payload,
+    ...(resumeFilePath ? { resumeFilePath } : {}),
     onStatus(event) {
       publishJobEvent(jobId, event);
     },
@@ -181,6 +240,16 @@ app.use((_request, response) => {
 });
 
 app.use((error, _request, response, _next) => {
+  if (error instanceof multer.MulterError) {
+    const message =
+      error.code === "LIMIT_FILE_SIZE"
+        ? `Resume file is too large. Max size is ${Math.round(MAX_RESUME_BYTES / (1024 * 1024))}MB.`
+        : error.message;
+
+    response.status(400).json({ error: message });
+    return;
+  }
+
   console.error("[API error]", error.message);
   response.status(500).json({ error: "Internal server error." });
 });
@@ -190,6 +259,7 @@ const server = app.listen(PORT, () => {
 });
 
 startJobCleanup();
+startResumeCleanup();
 
 function shutdown(signal) {
   console.log(`Received ${signal}. Shutting down gracefully...`);
