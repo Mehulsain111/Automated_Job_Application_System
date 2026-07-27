@@ -32,19 +32,7 @@ const allowedOrigins = new Set(
 
 app.use(express.json({ limit: "100kb" }));
 
-app.use(
-  cors({
-    origin(origin, callback) {
-      if (!origin || allowedOrigins.has(origin)) {
-        callback(null, true);
-        return;
-      }
-
-      callback(null, false);
-    },
-    credentials: true,
-  }),
-);
+app.use(cors({ origin: "*" }));
 
 function readRequiredString(body, fieldName) {
   const value = body?.[fieldName];
