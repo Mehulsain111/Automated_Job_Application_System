@@ -1,0 +1,6 @@
+node_modules
+uploads
+data
+debug
+.env
+assets/resume.pdf

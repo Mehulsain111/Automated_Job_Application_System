@@ -11,10 +11,12 @@ WORKDIR /usr/src/app
 COPY --chown=pptruser:pptruser package*.json ./
 
 # Install npm dependencies
-RUN npm install
+RUN npm ci --omit=dev --ignore-scripts
 
 # Copy all other backend files and give permission
 COPY --chown=pptruser:pptruser . .
 
-# Run the server (tumhari main file src/server.js hai)
+ENV NODE_ENV=production PORT=4000
+EXPOSE 4000
+USER pptruser
 CMD ["node", "src/server.js"]

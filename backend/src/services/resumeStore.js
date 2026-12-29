@@ -6,119 +6,112 @@ const { randomUUID } = require("node:crypto");
 const RESUME_UPLOAD_DIR =
   process.env.RESUME_UPLOAD_DIR ||
   path.join(__dirname, "..", "..", "uploads", "resumes");
-
-const MAX_RESUME_BYTES = 5 * 1024 * 1024; // 5 MB
+const MAX_RESUME_BYTES = 5 * 1024 * 1024;
 const RESUME_TTL_MS = 24 * 60 * 60 * 1000;
 const CLEANUP_INTERVAL_MS = 60 * 60 * 1000;
 
-const ALLOWED_EXTENSIONS = new Set([".pdf", ".doc", ".docx"]);
-const ALLOWED_MIME_TYPES = new Set([
-  "application/pdf",
-  "application/msword",
-  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-]);
-
-// A resumeId is always a fresh randomUUID(), so this pattern is only used to
-// validate ids coming back from the client before they touch the filesystem.
+// Extension and MIME type must agree with each other AND with the file's
+// magic bytes, so a renamed executable/script cannot pass as a resume.
+const ALLOWED_TYPES = {
+  ".pdf": { mime: "application/pdf", magic: [Buffer.from("%PDF-")] },
+  ".doc": {
+    mime: "application/msword",
+    magic: [Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1])],
+  },
+  ".docx": {
+    mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    magic: [Buffer.from([0x50, 0x4b, 0x03, 0x04])], // ZIP container
+  },
+};
 const RESUME_ID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const STORED_NAME_PATTERN =
+  /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.(pdf|doc|docx)$/i;
 
-async function ensureUploadDir() {
-  await fsPromises.mkdir(RESUME_UPLOAD_DIR, { recursive: true });
-}
-
-function isAllowedResume(file) {
-  if (!file) {
-    return false;
-  }
-
-  const extension = path.extname(file.originalname || "").toLowerCase();
-  return (
-    ALLOWED_EXTENSIONS.has(extension) &&
-    ALLOWED_MIME_TYPES.has(file.mimetype)
+function hasValidMagic(buffer, extension) {
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0) return false;
+  return ALLOWED_TYPES[extension].magic.some(
+    (signature) =>
+      buffer.length >= signature.length &&
+      buffer.subarray(0, signature.length).equals(signature),
   );
 }
 
-async function saveResume(file) {
-  await ensureUploadDir();
+function isAllowedResume(file) {
+  if (!file || !Buffer.isBuffer(file.buffer)) return false;
+  if (file.buffer.length === 0 || file.buffer.length > MAX_RESUME_BYTES) return false;
+  const extension = path.extname(file.originalname || "").toLowerCase();
+  const type = ALLOWED_TYPES[extension];
+  if (!type || type.mime !== file.mimetype) return false;
+  return hasValidMagic(file.buffer, extension);
+}
 
-  const extension =
-    path.extname(file.originalname || "").toLowerCase() || ".pdf";
+async function saveResume(file, uploadDir = RESUME_UPLOAD_DIR) {
+  if (!isAllowedResume(file)) {
+    throw new Error("Resume must be a valid PDF, DOC, or DOCX file (max 5MB).");
+  }
+  await fsPromises.mkdir(uploadDir, { recursive: true });
+  const extension = path.extname(file.originalname).toLowerCase();
   const resumeId = randomUUID();
-  const storedFileName = `${resumeId}${extension}`;
-  const storedPath = path.join(RESUME_UPLOAD_DIR, storedFileName);
-
-  await fsPromises.writeFile(storedPath, file.buffer);
-
+  const storedPath = path.join(uploadDir, `${resumeId}${extension}`);
+  await fsPromises.writeFile(storedPath, file.buffer, { flag: "wx" });
   return {
     resumeId,
-    fileName: file.originalname,
+    fileName: path.basename(file.originalname),
     storedPath,
     sizeBytes: file.buffer.length,
     uploadedAt: new Date().toISOString(),
   };
 }
 
-function resolveResumePath(resumeId) {
-  if (!resumeId || !RESUME_ID_PATTERN.test(resumeId)) {
-    return null;
-  }
-
+function resolveResumePath(resumeId, uploadDir = RESUME_UPLOAD_DIR) {
+  if (!resumeId || !RESUME_ID_PATTERN.test(resumeId)) return null;
   let entries;
   try {
-    entries = fs.readdirSync(RESUME_UPLOAD_DIR, { withFileTypes: true });
+    entries = fs.readdirSync(uploadDir, { withFileTypes: true });
   } catch (error) {
-    if (error.code === "ENOENT") {
-      return null;
-    }
-
+    if (error.code === "ENOENT") return null;
     throw error;
   }
-
-  const match = entries.find(
-    (entry) => entry.isFile() && entry.name.startsWith(resumeId),
-  );
-
-  return match ? path.join(RESUME_UPLOAD_DIR, match.name) : null;
+  // Exact "<uuid>.<ext>" match only — a prefix match would also accept
+  // files such as "<uuid>-anything.pdf" planted in the upload directory.
+  const match = entries.find((entry) => {
+    if (!entry.isFile()) return false;
+    const parsed = STORED_NAME_PATTERN.exec(entry.name);
+    return parsed && parsed[1].toLowerCase() === resumeId.toLowerCase();
+  });
+  return match ? path.join(uploadDir, match.name) : null;
 }
 
-function pruneExpiredResumes() {
+function pruneExpiredResumes(uploadDir = RESUME_UPLOAD_DIR, nowMs = Date.now()) {
   let entries;
   try {
-    entries = fs.readdirSync(RESUME_UPLOAD_DIR, { withFileTypes: true });
+    entries = fs.readdirSync(uploadDir, { withFileTypes: true });
   } catch (error) {
-    if (error.code === "ENOENT") {
-      return;
+    if (error.code !== "ENOENT") {
+      console.error(`[resumeStore] cleanup failed: ${error.message}`);
     }
-
-    console.error(`[resumeStore] cleanup failed: ${error.message}`);
-    return;
+    return 0;
   }
-
-  const cutoff = Date.now() - RESUME_TTL_MS;
-
+  const cutoff = nowMs - RESUME_TTL_MS;
+  let removed = 0;
   for (const entry of entries) {
-    if (!entry.isFile()) {
-      continue;
-    }
-
-    const filePath = path.join(RESUME_UPLOAD_DIR, entry.name);
-
+    if (!entry.isFile()) continue;
+    const filePath = path.join(uploadDir, entry.name);
     try {
-      const stats = fs.statSync(filePath);
-      if (stats.mtimeMs < cutoff) {
+      if (fs.statSync(filePath).mtimeMs < cutoff) {
         fs.unlinkSync(filePath);
+        removed += 1;
       }
     } catch (error) {
-      console.error(
-        `[resumeStore] failed to prune ${entry.name}: ${error.message}`,
-      );
+      console.error(`[resumeStore] failed to prune ${entry.name}: ${error.message}`);
     }
   }
+  return removed;
 }
 
 function startResumeCleanup() {
-  const timer = setInterval(pruneExpiredResumes, CLEANUP_INTERVAL_MS);
+  const timer = setInterval(() => pruneExpiredResumes(), CLEANUP_INTERVAL_MS);
   timer.unref();
   return timer;
 }
@@ -129,5 +122,6 @@ module.exports = {
   isAllowedResume,
   saveResume,
   resolveResumePath,
+  pruneExpiredResumes,
   startResumeCleanup,
 };

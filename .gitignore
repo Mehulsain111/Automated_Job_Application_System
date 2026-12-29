@@ -1,28 +1,17 @@
 node_modules/
 .next/
-out/
-dist/
-build/
-
-# Environment
 .env
 .env.local
 .env.*.local
-
-# Runtime data
-backend/data/
-backend/debug/
-
-# Resume (keep local only)
-backend/assets/resume.pdf
+!.env.example
 backend/uploads/
-
-# Logs
+backend/data/recipients.json
+backend/data/applications.json
+backend/data/*.tmp
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+backend/debug/
+backend/assets/resume.pdf
 *.log
-work/
-
-# OS / editor
 .DS_Store
-Thumbs.db
-.idea/
-.vscode/
